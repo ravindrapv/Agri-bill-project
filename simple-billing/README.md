@@ -10,8 +10,10 @@ It is separate from the old AgriBill app in this repository: it has its own code
 - **Paper bills typed in later**: set the date and number from the paper bill, and change the rate if it was different that day.
 - **Send on WhatsApp**: opens the farmer's chat with the full bill and total typed in. The shop presses send. No WhatsApp API or token is used.
 - **Farmers**: each profile shows the balance due, acres, totals for any period, how much of each product was bought, and every bill and payment.
+- **Interest**: an optional calculator on each profile, compound or simple, on the whole balance or on one product from an unpaid bill. Nothing is added until "Add interest to balance" is pressed. Full months count as months, left-over days as part of a 30-day month, and the result is rounded to the nearest rupee.
+- **Tags**: New means bought within the last month. Clear means everything is paid.
 - **Products**: names and prices.
-- **Mistakes**: a wrong bill or payment can be removed, and the balance corrects itself.
+- **Mistakes**: a wrong bill, payment or interest can be removed, and the balance corrects itself.
 
 A WhatsApp link can carry text only, so the bill goes as a message. For a PDF, use "Print or save PDF" on the bill and attach the file.
 

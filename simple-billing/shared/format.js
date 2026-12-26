@@ -1,6 +1,7 @@
 // Used by both the server and the screens, so amounts are always worked out the same way.
 
-export const roundMoney = (n) => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
+// "|| 0" turns a leftover -0 into 0, which would otherwise print as "-₹0".
+export const roundMoney = (n) => Math.round((Number(n) + Number.EPSILON) * 100) / 100 || 0;
 
 export const lineTotal = (price, quantity) => roundMoney((Number(price) || 0) * (Number(quantity) || 0));
 
@@ -29,7 +30,9 @@ export function inLakhs(n) {
   return n >= 1e5 ? `₹${roundMoney(n / 1e5)} lakh` : '';
 }
 
-export const quantityLabel = (item) => (item.unit ? `${item.quantity} ${item.unit}` : String(item.quantity));
+export const plainNumber = (n) => new Intl.NumberFormat('en-IN').format(n);
+
+export const quantityLabel = (item) => [plainNumber(item.quantity), item.unit].filter(Boolean).join(' ');
 
 export function billMessage(bill, shop) {
   const lines = [
@@ -42,6 +45,7 @@ export function billMessage(bill, shop) {
     `*Bill total: ${rupees(bill.total)}*`,
     `Paid now: ${rupees(bill.paidNow)}`,
   ];
+  for (const i of bill.interest ?? []) lines.push(`Interest up to ${formatDate(i.date)}: ${rupees(i.amount)}`);
   lines.push(`*Total balance due on ${formatDate(today())}: ${rupees(bill.dueNow)}*`);
   if (shop.phone) lines.push('', `Phone: ${shop.phone}`);
   return lines.join('\n');

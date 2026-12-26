@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { api } from './api.js';
 import { rupees } from '../shared/format.js';
+import { isNew } from '../shared/interest.js';
 
 /** Loads a path and keeps it in state. `set` lets a screen add or change a saved row without reloading. */
 export function useLoad(path) {
@@ -110,7 +111,7 @@ export function ProductDialog({ product, name = '', onSaved, onClose }) {
 }
 
 const matches = (text, query) => text.toLowerCase().includes(query.trim().toLowerCase());
-export const farmerMatches = (f, query) => matches(f.name, query) || (/\d/.test(query) && f.mobile.includes(query.replace(/\D/g, '')));
+export const farmerMatches = (f, query) => matches(f.name, query) || matches(f.address, query) || (/\d/.test(query) && f.mobile.includes(query.replace(/\D/g, '')));
 export const productMatches = (p, query) => matches(p.name, query);
 
 /** Type a name, the matches show below, tap one to choose it. Arrow keys and Enter work too. */
@@ -173,11 +174,26 @@ export function Finder({ label, placeholder, options, filter, renderOption, onPi
   );
 }
 
+export const isClear = (f) => Boolean(f.lastBill) && f.due <= 0;
+
+/** New: bought within the last month. Clear: has bought before and owes nothing now. */
+export function Tags({ farmer }) {
+  const fresh = isNew(farmer.lastBill);
+  const clear = isClear(farmer);
+  if (!fresh && !clear) return null;
+  return (
+    <span className="tags">
+      {fresh && <span className="tag new" title="Bought within the last month">New</span>}
+      {clear && <span className="tag paid" title="Everything is paid">Clear</span>}
+    </span>
+  );
+}
+
 export const Due = ({ amount }) => (amount > 0 ? <span className="due">{rupees(amount)} due</span> : <span className="clear">No dues</span>);
 
 export const FarmerLine = ({ farmer }) => (
   <span className="farmer-line">
-    <span><b>{farmer.name}</b><small>{farmer.address}, {farmer.mobile}</small></span>
+    <span><Tags farmer={farmer} /><b>{farmer.name}</b><small>{farmer.address}, {farmer.mobile}</small></span>
     <Due amount={farmer.due} />
   </span>
 );

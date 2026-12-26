@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import mongoose from 'mongoose';
 import { createApp } from '../server/app.js';
+import { interestFor, isNew, monthsAndDays, unpaidBills } from '../shared/interest.js';
 import { billMessage, normaliseMobile, today, whatsappLink } from '../shared/format.js';
 
 // Always a throwaway database: its name is unique and it is dropped at the end.
@@ -163,4 +164,77 @@ test('paper bills typed in late keep their own date and rate, and add up everywh
   await call('DELETE', `/payments/${profile.history[1]._id}`);
   assert.equal((await call('DELETE', `/bills/${early.data._id}`)).status, 200);
   assert.equal((await call('GET', `/farmers/${farmer._id}`)).data.farmer.due, 0);
+});
+
+test('interest is worked out per month, compound or simple, with part months by day', () => {
+  const base = { principal: 10000, rate: 2, from: '2026-01-15', to: '2026-04-15' };
+  assert.equal(interestFor({ ...base, compound: true }), 612); // 10000 x 1.02^3 = 10612.08
+  assert.equal(interestFor({ ...base, compound: false }), 600);
+  assert.equal(interestFor({ ...base, to: '2026-04-30', compound: false }), 700); // 3 months 15 days
+  assert.deepEqual(monthsAndDays('2026-01-31', '2026-02-28'), { months: 1, days: 0 });
+  assert.deepEqual(monthsAndDays('2025-12-20', '2026-01-10'), { months: 0, days: 21 });
+  assert.equal(isNew(today()), true);
+  assert.equal(isNew('2020-01-01'), false);
+  assert.equal(isNew(null), false);
+});
+
+test('payments clear the oldest bills first', () => {
+  const history = [
+    { type: 'payment', total: 0, paid: 700 },
+    { type: 'bill', _id: 'b', total: 900, paid: 100 },
+    { type: 'bill', _id: 'a', total: 500, paid: 0 },
+  ];
+  assert.deepEqual(unpaidBills(history).map((b) => [b._id, b.unpaid]), [['b', 600]]);
+});
+
+test('interest is added to the balance once, shows on its bill, and can be taken off', async () => {
+  const farmer = await newFarmer();
+  const dap = await newProduct(1000);
+  const urea = await newProduct(100);
+  const bill = (await call('POST', '/bills', { requestId: id(), date: '2026-01-15', farmerId: farmer._id, items: [{ productId: dap._id, quantity: 10 }, { productId: urea._id, quantity: 5 }] })).data;
+  const add = (over) => call('POST', `/farmers/${farmer._id}/interest`, { requestId: id(), billId: bill._id, productId: dap._id, principal: 10000, rate: 2, from: '2026-01-15', to: '2026-04-15', compound: true, ...over });
+  const due = async () => (await call('GET', `/farmers/${farmer._id}`)).data.farmer.due;
+
+  for (const bad of [{ rate: 0 }, { rate: 21 }, { from: '2026-01-14' }, { to: '2026-01-15' }, { to: '2999-01-01' }, { principal: 10501 }, { principal: 0 }, { productId: farmer._id }]) {
+    assert.equal((await add(bad)).status, 400, JSON.stringify(bad));
+  }
+  assert.equal((await add()).status, 201);
+  assert.equal(await due(), 11112);
+  assert.equal((await add({ from: '2026-03-01', to: '2026-05-01' })).status, 409);
+  assert.equal((await add({ from: '2026-04-15', to: '2026-05-15' })).status, 201);
+  assert.equal(await due(), 11312);
+
+  const shown = (await call('GET', `/bills/${bill._id}`)).data;
+  assert.deepEqual(shown.interest.map((i) => i.amount), [612, 200]);
+  assert.equal(shown.dueNow, 11312);
+  assert.equal((await call('DELETE', `/bills/${bill._id}`)).status, 400);
+  assert.equal((await call('DELETE', `/interest/${shown.interest[1]._id}`)).status, 200);
+
+  await call('POST', `/farmers/${farmer._id}/payments`, { requestId: id(), date: today(), amount: 11112 });
+  assert.equal(await due(), 0);
+  assert.equal((await call('DELETE', `/interest/${shown.interest[0]._id}`)).status, 400);
+  assert.equal((await call('POST', `/farmers/${farmer._id}/payments`, { requestId: id(), date: today(), amount: 1 })).status, 400);
+  const totals = (await call('GET', '/dashboard?from=2026-04-01&to=2026-04-30')).data.totals;
+  assert.equal(totals.interest, 612);
+});
+
+test('the same paper bill cannot be typed in twice, and only an unused farmer can be removed', async () => {
+  const farmer = await newFarmer();
+  const p = await newProduct(100);
+  const bill = () => call('POST', '/bills', { requestId: id(), date: '2026-02-01', paperNo: '77', farmerId: farmer._id, items: [{ productId: p._id, quantity: 1 }] });
+  assert.equal((await bill()).status, 201);
+  assert.equal((await bill()).status, 409);
+  assert.equal((await call('DELETE', `/farmers/${farmer._id}`)).status, 400);
+  assert.equal((await call('DELETE', `/farmers/${(await newFarmer())._id}`)).status, 200);
+});
+
+test('the full list of entries comes in pages without gaps or repeats', async () => {
+  const farmer = await newFarmer();
+  const p = await newProduct(10);
+  for (let n = 0; n < 30; n += 1) await call('POST', '/bills', { requestId: id(), date: '2024-05-05', farmerId: farmer._id, items: [{ productId: p._id, quantity: 1 }] });
+  const page = (skip) => call('GET', `/entries?from=2024-05-01&to=2024-05-31&skip=${skip}`);
+  const [first, second] = [(await page(0)).data, (await page(25)).data];
+  assert.deepEqual([first.entries.length, first.more, second.entries.length, second.more], [25, true, 5, false]);
+  assert.equal(new Set([...first.entries, ...second.entries].map((e) => e._id)).size, 30);
+  assert.equal(first.entries[0].farmerName, farmer.name);
 });

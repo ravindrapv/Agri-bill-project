@@ -46,7 +46,7 @@ output, .due, .clear, table { font-variant-numeric: tabular-nums; }
 main { max-width: 1120px; margin: auto; padding: 20px 16px 48px; display: grid; gap: 16px; }
 main > * { min-width: 0; }
 
-input:not([type='checkbox']) { width: 100%; min-height: 50px; padding: 11px 12px 5px; font: inherit; color: inherit; background: var(--paper); border: 1.5px solid var(--edge); border-radius: 4px; }
+input, select { width: 100%; min-height: 50px; padding: 11px 12px 5px; font: inherit; color: inherit; background: var(--paper); border: 1.5px solid var(--edge); border-radius: 4px; }
 input::placeholder { color: #5d6f5c; }
 .field, .finder { display: grid; gap: 4px; }
 label { font-weight: 600; }
@@ -63,8 +63,6 @@ label { font-weight: 600; }
 .title-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
 .error { color: var(--error); font-weight: 600; }
 .note { padding: 20px 16px; color: var(--soft); }
-.check { display: flex; align-items: center; gap: 10px; font-weight: 400; min-height: 44px; }
-.check input { width: 22px; height: 22px; accent-color: var(--ink); }
 
 .finder { position: relative; }
 .finder ul { position: absolute; top: calc(100% + 2px); left: 0; right: 0; z-index: 1; max-height: 340px; overflow-y: auto; background: var(--paper); border: 1.5px solid var(--ink); border-radius: 4px; box-shadow: 0 10px 24px rgb(24 48 31 / .22); }
@@ -113,16 +111,34 @@ main > section, .split > *, .stack > section { display: grid; gap: 10px; align-c
 .stack { display: grid; gap: 16px; align-content: start; }
 .split { display: grid; gap: 28px; }
 
+@media (max-width: 899px) { .profile-split .stack { order: -1; } }
+
 .period { display: grid; gap: 12px; }
-.period > div:first-child { display: flex; flex-wrap: wrap; gap: 8px; }
-.period button { min-height: 44px; padding: 8px 14px 4px; font: inherit; color: var(--ink); background: var(--paper); border: 1.5px solid var(--edge); border-radius: 4px; cursor: pointer; }
-.period button[aria-pressed='true'] { background: var(--cover); border-color: var(--cover); color: #fff; font-weight: 600; }
+.period > div:first-child, .choice { display: flex; flex-wrap: wrap; gap: 8px; }
+.period button, .choice button { min-height: 44px; padding: 8px 14px 4px; font: inherit; color: var(--ink); background: var(--paper); border: 1.5px solid var(--edge); border-radius: 4px; cursor: pointer; }
+.period button[aria-pressed='true'], .choice button[aria-pressed='true'] { background: var(--cover); border-color: var(--cover); color: #fff; font-weight: 600; }
 .period-dates, .bill-info { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; max-width: 480px; }
 .period-dates > *, .bill-info > * { min-width: 0; }
 
 main > .totals { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 16px; padding: 16px; background: var(--paper); border-top: 5px solid var(--cover); }
 .money { min-width: 0; font-variant-numeric: tabular-nums; }
 .money strong { display: block; font-size: 1.6rem; line-height: 1.2; }
+
+.tags { display: flex; gap: 6px; margin-bottom: 3px; }
+.tag { padding: 3px 8px 0; font-size: .78rem; font-weight: 700; line-height: 1.5; border-radius: 3px; }
+.tag.new { background: #ffd84d; color: #3a2c00; }
+.tag.paid { background: var(--clear); color: #fff; }
+
+.calculator { background: var(--paper); border-top: 5px solid var(--cover); }
+.calculator summary { padding: 14px 16px 10px; font-size: 1.2rem; font-weight: 700; cursor: pointer; }
+.calculator form { display: grid; gap: 14px; padding: 4px 16px 18px; }
+.pair { display: grid; grid-template-columns: 1fr 1fr; gap: 12px 10px; }
+.pair > *, .calculator .field { min-width: 0; }
+.calculator dl { margin: 0; display: grid; gap: 4px; font-variant-numeric: tabular-nums; }
+.calculator dl div { display: flex; justify-content: space-between; }
+.calculator dd { margin: 0; }
+.calculator .grand { font-size: 1.15rem; font-weight: 700; }
+.hint { color: var(--soft); }
 
 .scroll { overflow-x: auto; }
 .data { width: 100%; border-collapse: collapse; background: var(--paper); }

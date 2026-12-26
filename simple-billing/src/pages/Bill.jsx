@@ -35,6 +35,7 @@ export default function Bill() {
           <tfoot>
             <tr className="grand"><th colSpan="3">Bill total</th><td>{rupees(bill.total)}</td></tr>
             <tr><th colSpan="3">Paid now</th><td>{rupees(bill.paidNow)}</td></tr>
+            {bill.interest.map((i) => <tr key={i._id}><th colSpan="3">Interest up to {formatDate(i.date)}</th><td>{rupees(i.amount)}</td></tr>)}
             <tr className="balance"><th colSpan="3">Total balance due on {formatDate(today())}</th><td>{rupees(bill.dueNow)}</td></tr>
           </tfoot>
         </table>

@@ -7,6 +7,22 @@ import { Due, FarmerDialog, FarmerLine, Field, Finder, Loading, ProductDialog, f
 // paid is the typed text; paidFull keeps "paid in full" true when items change afterwards.
 export const emptyDraft = () => ({ requestId: newRequestId(), farmerId: null, date: today(), paperNo: '', lines: [], paid: '', paidFull: false });
 
+const DRAFT_KEY = 'agribill_simple_draft';
+
+/** A half-made bill outlives a page reload, but not closing the tab. */
+export function loadDraft() {
+  try {
+    return { ...emptyDraft(), ...JSON.parse(sessionStorage.getItem(DRAFT_KEY)) };
+  } catch {
+    return emptyDraft();
+  }
+}
+export function saveDraft(draft) {
+  try {
+    sessionStorage.setItem(DRAFT_KEY, JSON.stringify(draft));
+  } catch { /* storage is blocked: the bill still works, it just will not survive a reload */ }
+}
+
 const twoDecimals = /^\d{0,7}(\.\d{0,2})?$/;
 
 export default function NewBill({ draft, setDraft }) {

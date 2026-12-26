@@ -5,9 +5,11 @@ import express from 'express';
 import { rateLimit } from 'express-rate-limit';
 import jwt from 'jsonwebtoken';
 import mongoose from 'mongoose';
-import { Bill, Farmer, Payment, Product, nextBillNumber } from './models.js';
-import { billTotal, lineTotal, normaliseMobile, productTotals, roundMoney, rupees, today } from '../shared/format.js';
+import { Bill, Farmer, Interest, Payment, Product, nextBillNumber } from './models.js';
+import { billTotal, lineTotal, formatDate, normaliseMobile, roundMoney, rupees, today } from '../shared/format.js';
+import { interestFor } from '../shared/interest.js';
 
+const PAGE = 25;
 const DIST = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'dist');
 
 class UserError extends Error {
@@ -65,22 +67,49 @@ function productFields(body) {
   return { name, nameKey: name.toLowerCase(), unit: text(body.unit), price };
 }
 
-/** The amount owed is always added up from bills and payments, so it cannot drift from the history. */
-async function duesByFarmer(farmerId) {
+/**
+ * What each farmer owes and when they last bought. Always added up from the saved bills, interest and
+ * payments, so the balance cannot drift from the history. Give a farmer's id to look at only that one.
+ */
+async function accounts(farmerId) {
   const match = farmerId ? [{ $match: { farmerId } }] : [];
-  const [billed, paid] = await Promise.all([
-    Bill.aggregate([...match, { $group: { _id: '$farmerId', sum: { $sum: { $subtract: ['$total', '$paidNow'] } } } }]),
-    Payment.aggregate([...match, { $group: { _id: '$farmerId', sum: { $sum: '$amount' } } }]),
+  const sumOf = (Model, value) => Model.aggregate([...match, { $group: { _id: '$farmerId', sum: { $sum: value }, last: { $max: '$date' } } }]);
+  const [billed, interest, paid] = await Promise.all([
+    sumOf(Bill, { $subtract: ['$total', '$paidNow'] }), sumOf(Interest, '$amount'), sumOf(Payment, '$amount'),
   ]);
-  const dues = new Map(billed.map((b) => [String(b._id), b.sum]));
-  for (const p of paid) dues.set(String(p._id), (dues.get(String(p._id)) ?? 0) - p.sum);
-  return dues;
+  const byId = new Map(billed.map((b) => [String(b._id), { due: b.sum, lastBill: b.last }]));
+  const add = (rows, sign) => rows.forEach(({ _id, sum }) => {
+    const account = byId.get(String(_id)) ?? { due: 0, lastBill: null };
+    account.due += sign * sum;
+    byId.set(String(_id), account);
+  });
+  add(interest, 1);
+  add(paid, -1);
+  return (id) => {
+    const { due, lastBill } = byId.get(String(id)) ?? { due: 0, lastBill: null };
+    return { due: roundMoney(due), lastBill };
+  };
 }
 
-const dueOf = (dues, id) => roundMoney(dues.get(String(id)) ?? 0);
-const farmerView = (f, due) => ({ _id: f._id, name: f.name, mobile: f.mobile, address: f.address, acres: f.acres ?? null, due });
+const dueNow = async (farmerId) => (await accounts(farmerId))(farmerId).due;
+const farmerView = (f, account) => ({ _id: f._id, name: f.name, mobile: f.mobile, address: f.address, acres: f.acres ?? null, ...account });
 
-const byDay = (a, b) => a.date.localeCompare(b.date) || a.createdAt - b.createdAt;
+// The same shape for bills, interest and payments, so screens can list them together.
+const entryFields = {
+  Bill: { type: { $literal: 'bill' }, date: 1, createdAt: 1, farmerId: 1, number: 1, paperNo: 1, items: 1, total: 1, paid: '$paidNow' },
+  Interest: { type: { $literal: 'interest' }, date: 1, createdAt: 1, farmerId: 1, billId: 1, productId: 1, label: 1, from: 1, principal: 1, rate: 1, compound: 1, total: '$amount', paid: { $literal: 0 } },
+  Payment: { type: { $literal: 'payment' }, date: 1, createdAt: 1, farmerId: 1, total: { $literal: 0 }, paid: '$amount' },
+};
+
+function entries(match, page = []) {
+  const from = (Model) => [{ $match: match }, { $project: entryFields[Model.modelName] }];
+  const join = (Model) => ({ $unionWith: { coll: Model.collection.name, pipeline: from(Model) } });
+  return Bill.aggregate([...from(Bill), join(Interest), join(Payment), { $sort: { date: -1, createdAt: -1, _id: -1 } }, ...page]);
+}
+
+function periodFrom(query) {
+  return { date: { $gte: query.from ? dayFrom(query.from) : '0000-01-01', $lte: query.to ? dayFrom(query.to) : today() } };
+}
 
 // Balance checks and the save that follows must not overlap for one farmer.
 const queues = new Map();
@@ -118,30 +147,36 @@ export function createApp({ password, jwtSecret, shop }) {
   api.get('/shop', (req, res) => res.json(shop));
 
   api.get('/farmers', async (req, res) => {
-    const [farmers, dues] = await Promise.all([Farmer.find().sort({ name: 1 }).collation({ locale: 'en' }).lean(), duesByFarmer()]);
-    res.json(farmers.map((f) => farmerView(f, dueOf(dues, f._id))));
+    const [farmers, accountOf] = await Promise.all([Farmer.find().sort({ name: 1 }).collation({ locale: 'en' }).lean(), accounts()]);
+    res.json(farmers.map((f) => farmerView(f, accountOf(f._id))));
   });
 
   api.post('/farmers', async (req, res) => {
-    res.status(201).json(farmerView(await Farmer.create(farmerFields(req.body)), 0));
+    res.status(201).json(farmerView(await Farmer.create(farmerFields(req.body)), { due: 0, lastBill: null }));
   });
 
   api.put('/farmers/:id', async (req, res) => {
     const farmer = await findOr404(Farmer, req.params.id, 'Farmer');
     await farmer.set(farmerFields(req.body)).save();
-    res.json(farmerView(farmer, dueOf(await duesByFarmer(farmer._id), farmer._id)));
+    res.json(farmerView(farmer, (await accounts(farmer._id))(farmer._id)));
   });
 
   api.get('/farmers/:id', async (req, res) => {
     const farmer = await findOr404(Farmer, req.params.id, 'Farmer');
-    const [bills, payments] = await Promise.all([Bill.find({ farmerId: farmer._id }).lean(), Payment.find({ farmerId: farmer._id }).lean()]);
+    const history = await entries({ farmerId: farmer._id });
     let balance = 0;
-    const history = [
-      ...bills.map((b) => ({ type: 'bill', _id: b._id, date: b.date, createdAt: b.createdAt, number: b.number, paperNo: b.paperNo, items: b.items, total: b.total, paid: b.paidNow })),
-      ...payments.map((p) => ({ type: 'payment', _id: p._id, date: p.date, createdAt: p.createdAt, total: 0, paid: p.amount })),
-    ].sort(byDay);
-    for (const entry of history) entry.balance = balance = roundMoney(balance + entry.total - entry.paid);
-    res.json({ farmer: farmerView(farmer, balance), history: history.reverse() });
+    for (const entry of history.toReversed()) entry.balance = balance = roundMoney(balance + entry.total - entry.paid);
+    res.json({ farmer: farmerView(farmer, { due: balance, lastBill: history.find((h) => h.type === 'bill')?.date ?? null }), history });
+  });
+
+  api.delete('/farmers/:id', async (req, res) => {
+    const farmer = await findOr404(Farmer, req.params.id, 'Farmer');
+    await oneAtATime(String(farmer._id), async () => {
+      const used = await Promise.all([Bill, Interest, Payment].map((Model) => Model.exists({ farmerId: farmer._id })));
+      if (used.some(Boolean)) throw new UserError(400, 'This farmer has bills or payments, so the record must stay.');
+      await farmer.deleteOne();
+    });
+    res.json({ ok: true });
   });
 
   api.post('/farmers/:id/payments', async (req, res) => {
@@ -152,11 +187,55 @@ export function createApp({ password, jwtSecret, shop }) {
     const date = dayFrom(req.body.date);
     await oneAtATime(String(farmer._id), async () => {
       if (await Payment.exists({ requestId })) return;
-      const due = dueOf(await duesByFarmer(farmer._id), farmer._id);
+      const due = await dueNow(farmer._id);
+      if (due <= 0) throw new UserError(400, 'Nothing is due. This account is clear.');
       if (paid > due) throw new UserError(400, `Only ${rupees(due)} is due. Enter that amount or less.`);
       await Payment.create({ requestId, farmerId: farmer._id, date, amount: paid });
     });
     res.status(201).json({ ok: true });
+  });
+
+  api.post('/farmers/:id/interest', async (req, res) => {
+    const farmer = await findOr404(Farmer, req.params.id, 'Farmer');
+    const requestId = requestIdFrom(req.body);
+    const principal = amount(req.body.principal, 'amount');
+    const rate = amount(req.body.rate, 'interest rate');
+    const from = dayFrom(req.body.from);
+    const date = dayFrom(req.body.to);
+    const compound = req.body.compound !== false;
+    if (rate <= 0 || rate > 20) throw new UserError(400, 'Interest must be more than 0% and not over 20% a month.');
+    if (from >= date) throw new UserError(400, 'The end date must be after the start date.');
+
+    const bill = req.body.billId ? await findOr404(Bill, req.body.billId, 'Bill') : null;
+    if (bill && !bill.farmerId.equals(farmer._id)) throw new UserError(400, 'That bill belongs to another farmer.');
+    const item = bill && req.body.productId ? bill.items.find((i) => String(i.productId) === req.body.productId) : null;
+    if (bill && from < bill.date) throw new UserError(400, `Interest on this bill cannot start before ${formatDate(bill.date)}, the day of the bill.`);
+    if (bill && req.body.productId && !item) throw new UserError(400, 'That product is not on this bill.');
+    const target = { farmerId: farmer._id, billId: bill?._id ?? null, productId: item?.productId ?? null };
+
+    const total = interestFor({ principal, rate, from, to: date, compound });
+    if (total <= 0) throw new UserError(400, 'The interest comes to ₹0. Check the amount and dates.');
+    await oneAtATime(String(farmer._id), async () => {
+      if (await Interest.exists({ requestId })) return;
+      const due = await dueNow(farmer._id);
+      if (principal > due) throw new UserError(400, `Only ${rupees(due)} is due. Interest cannot be on more than that.`);
+      const overlap = await Interest.findOne({ ...target, from: { $lt: date }, date: { $gt: from } }).sort({ date: -1 });
+      if (overlap) throw new UserError(409, `Interest on this is already added from ${formatDate(overlap.from)} to ${formatDate(overlap.date)}. Choose dates outside that.`);
+      const label = item ? `${item.name}, Bill No. ${bill.number}` : bill ? `Bill No. ${bill.number}` : 'Whole balance';
+      await Interest.create({ requestId, ...target, label, date, from, principal, rate, compound, amount: total });
+    });
+    res.status(201).json({ ok: true });
+  });
+
+  api.delete('/interest/:id', async (req, res) => {
+    const interest = await findOr404(Interest, req.params.id, 'Interest');
+    await oneAtATime(String(interest.farmerId), async () => {
+      if (roundMoney((await dueNow(interest.farmerId)) - interest.amount) < 0) {
+        throw new UserError(400, 'This interest is already paid. Remove the payment first.');
+      }
+      await interest.deleteOne();
+    });
+    res.json({ ok: true });
   });
 
   api.delete('/payments/:id', async (req, res) => {
@@ -205,15 +284,18 @@ export function createApp({ password, jwtSecret, shop }) {
     if (paidNow > total) throw new UserError(400, `Paid amount is more than the bill total of ${rupees(total)}.`);
 
     const date = dayFrom(req.body.date);
+    const paperNo = text(req.body.paperNo);
 
     const bill = await oneAtATime(String(farmer._id), async () => {
       const existing = await Bill.findOne({ requestId });
       if (existing) return existing;
+      const typedTwice = paperNo && await Bill.findOne({ farmerId: farmer._id, paperNo, date });
+      if (typedTwice) throw new UserError(409, `Paper bill ${paperNo} of ${formatDate(date)} is already entered for ${farmer.name}, as Bill No. ${typedTwice.number}.`);
       return Bill.create({
         requestId,
         number: await nextBillNumber(),
         date,
-        paperNo: text(req.body.paperNo),
+        paperNo,
         farmerId: farmer._id,
         farmer: { name: farmer.name, mobile: farmer.mobile, address: farmer.address },
         items,
@@ -226,13 +308,15 @@ export function createApp({ password, jwtSecret, shop }) {
 
   api.get('/bills/:id', async (req, res) => {
     const bill = await findOr404(Bill, req.params.id, 'Bill');
-    res.json({ ...bill.toObject(), dueNow: dueOf(await duesByFarmer(bill.farmerId), bill.farmerId) });
+    const [due, interest] = await Promise.all([dueNow(bill.farmerId), Interest.find({ billId: bill._id }).sort({ date: 1 }).lean()]);
+    res.json({ ...bill.toObject(), dueNow: due, interest });
   });
 
   api.delete('/bills/:id', async (req, res) => {
     const bill = await findOr404(Bill, req.params.id, 'Bill');
     await oneAtATime(String(bill.farmerId), async () => {
-      const due = dueOf(await duesByFarmer(bill.farmerId), bill.farmerId);
+      if (await Interest.exists({ billId: bill._id })) throw new UserError(400, 'Interest was added on this bill. Remove that interest first.');
+      const due = await dueNow(bill.farmerId);
       if (roundMoney(due - bill.total + bill.paidNow) < 0) {
         throw new UserError(400, 'Payments were already received against this bill. Remove those payments first.');
       }
@@ -242,42 +326,59 @@ export function createApp({ password, jwtSecret, shop }) {
   });
 
   // Everything the shop sold and collected between two days. The dues are always as of now.
+  // The database does the adding up, so this stays quick with many thousands of bills.
   api.get('/dashboard', async (req, res) => {
-    const from = req.query.from ? dayFrom(req.query.from) : '0000-01-01';
-    const to = req.query.to ? dayFrom(req.query.to) : today();
-    const inPeriod = { date: { $gte: from, $lte: to } };
-    const [farmers, dues, bills, payments] = await Promise.all([
-      Farmer.find().lean(), duesByFarmer(), Bill.find(inPeriod).lean(), Payment.find(inPeriod).lean(),
+    const inPeriod = { $match: periodFrom(req.query) };
+    const month = { $substrBytes: ['$date', 0, 7] };
+    const group = (Model, fields) => Model.aggregate([inPeriod, { $facet: {
+      months: [{ $group: { _id: month, ...fields } }],
+      farmers: [{ $group: { _id: '$farmerId', ...fields } }],
+    } }]).then(([result]) => result);
+
+    const [farmers, accountOf, bills, interest, payments, products] = await Promise.all([
+      Farmer.find().lean(),
+      accounts(),
+      group(Bill, { sold: { $sum: '$total' }, collected: { $sum: '$paidNow' }, bills: { $sum: 1 } }),
+      group(Interest, { interest: { $sum: '$amount' } }),
+      group(Payment, { collected: { $sum: '$amount' } }),
+      Bill.aggregate([
+        inPeriod, { $unwind: '$items' },
+        { $group: { _id: { name: { $toLower: '$items.name' }, unit: '$items.unit' }, name: { $first: '$items.name' }, quantity: { $sum: '$items.quantity' }, total: { $sum: '$items.total' } } },
+        { $sort: { total: -1 } },
+      ]),
     ]);
 
-    const people = new Map(farmers.map((f) => [String(f._id), { ...farmerView(f, dueOf(dues, f._id)), bought: 0, paid: 0 }]));
-    const months = new Map();
-    const totals = { sold: 0, collected: 0, bills: bills.length };
-    const entries = [
-      ...bills.map((b) => ({ type: 'bill', _id: b._id, date: b.date, createdAt: b.createdAt, number: b.number, items: b.items, total: b.total, paid: b.paidNow, farmerId: b.farmerId })),
-      ...payments.map((p) => ({ type: 'payment', _id: p._id, date: p.date, createdAt: p.createdAt, total: 0, paid: p.amount, farmerId: p.farmerId })),
-    ].sort(byDay).reverse();
-
-    for (const e of entries) {
-      const month = months.get(e.date.slice(0, 7)) ?? { month: e.date.slice(0, 7), sold: 0, collected: 0 };
-      months.set(month.month, month);
-      const person = people.get(String(e.farmerId));
-      e.farmerName = person.name;
-      totals.sold = roundMoney(totals.sold + e.total);
-      totals.collected = roundMoney(totals.collected + e.paid);
-      month.sold = roundMoney(month.sold + e.total);
-      month.collected = roundMoney(month.collected + e.paid);
-      person.bought = roundMoney(person.bought + e.total);
-      person.paid = roundMoney(person.paid + e.paid);
-    }
+    const merge = (part) => {
+      const rows = new Map();
+      for (const row of [...bills[part], ...interest[part], ...payments[part]]) {
+        const sum = rows.get(String(row._id)) ?? { sold: 0, collected: 0, interest: 0, bills: 0 };
+        for (const key of Object.keys(sum)) sum[key] = roundMoney(sum[key] + (row[key] ?? 0));
+        rows.set(String(row._id), sum);
+      }
+      return rows;
+    };
+    const months = [...merge('months')].map(([key, sums]) => ({ month: key, ...sums })).sort((a, b) => b.month.localeCompare(a.month));
+    const byFarmer = merge('farmers');
+    const people = farmers.map((f) => {
+      const { sold = 0, collected = 0 } = byFarmer.get(String(f._id)) ?? {};
+      return { ...farmerView(f, accountOf(f._id)), bought: sold, paid: collected };
+    });
+    const total = (rows, key) => roundMoney(rows.reduce((sum, row) => sum + row[key], 0));
 
     res.json({
-      totals: { ...totals, due: roundMoney([...people.values()].reduce((sum, f) => sum + f.due, 0)) },
-      farmers: [...people.values()].filter((f) => f.due > 0 || f.bought > 0 || f.paid > 0).sort((a, b) => b.due - a.due || b.bought - a.bought),
-      products: productTotals(bills),
-      months: [...months.values()],
-      entries,
+      totals: { sold: total(months, 'sold'), collected: total(months, 'collected'), interest: total(months, 'interest'), bills: total(months, 'bills'), due: total(people, 'due') },
+      farmers: people.filter((f) => f.due > 0 || f.bought > 0 || f.paid > 0).sort((a, b) => b.due - a.due || b.bought - a.bought),
+      products: products.map((p) => ({ key: `${p._id.name}|${p._id.unit}`, name: p.name, unit: p._id.unit, quantity: roundMoney(p.quantity), total: roundMoney(p.total) })),
+      months,
     });
+  });
+
+  api.get('/entries', async (req, res) => {
+    const skip = Math.max(0, Number.parseInt(req.query.skip, 10) || 0);
+    const rows = await entries(periodFrom(req.query), [{ $skip: skip }, { $limit: PAGE + 1 }]);
+    const farmers = await Farmer.find({ _id: { $in: rows.map((e) => e.farmerId) } }).select('name').lean();
+    const names = new Map(farmers.map((f) => [String(f._id), f.name]));
+    res.json({ entries: rows.slice(0, PAGE).map((e) => ({ ...e, farmerName: names.get(String(e.farmerId)) })), more: rows.length > PAGE });
   });
 
   api.use((req, res) => res.status(404).json({ message: 'Not found.' }));
