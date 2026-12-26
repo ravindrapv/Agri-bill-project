@@ -245,3 +245,25 @@ test('customer data is compressed and never kept by the browser', async () => {
   assert.equal(res.headers.get('content-encoding'), 'gzip');
   assert.equal(res.headers.get('cache-control'), 'no-store');
 });
+
+test('two copies of the server cannot take the same payment twice', async () => {
+  const second = createApp({ password: 'secret1', jwtSecret: 'x'.repeat(32), shop }).listen(0);
+  await new Promise((r) => second.once('listening', r));
+  const farmer = await newFarmer();
+  const p = await newProduct(100);
+  await call('POST', '/bills', { requestId: id(), date: today(), farmerId: farmer._id, items: [{ productId: p._id, quantity: 1 }] });
+  const pay = (base) => fetch(`${base}/farmers/${farmer._id}/payments`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+    body: JSON.stringify({ requestId: id(), date: today(), amount: 100 }),
+  }).then((r) => r.status);
+  const other = `http://127.0.0.1:${second.address().port}/api`;
+  assert.deepEqual((await Promise.all([pay(url), pay(other), pay(url), pay(other)])).sort(), [201, 400, 400, 400]);
+  second.close();
+});
+
+test('guessing the password is stopped after ten tries', async () => {
+  const guess = (password) => call('POST', '/login', { password }, null);
+  await guess('secret1');
+  for (let n = 0; n < 10; n += 1) assert.equal((await guess('wrong')).status, 401);
+  assert.equal((await guess('secret1')).status, 429);
+});

@@ -3,10 +3,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import compression from 'compression';
 import express from 'express';
-import { rateLimit } from 'express-rate-limit';
 import jwt from 'jsonwebtoken';
 import mongoose from 'mongoose';
-import { Bill, Farmer, Interest, Payment, Product, nextBillNumber } from './models.js';
+import { Bill, Farmer, Interest, Lock, LoginFailure, Payment, Product, nextBillNumber } from './models.js';
 import { billTotal, lineTotal, formatDate, normaliseMobile, roundMoney, rupees, today } from '../shared/format.js';
 import { interestFor } from '../shared/interest.js';
 
@@ -112,16 +111,31 @@ function periodFrom(query) {
   return { date: { $gte: query.from ? dayFrom(query.from) : '0000-01-01', $lte: query.to ? dayFrom(query.to) : today() } };
 }
 
-// Balance checks and the save that follows must not overlap for one farmer.
-const queues = new Map();
-function oneAtATime(key, work) {
-  const run = (queues.get(key) ?? Promise.resolve()).then(work);
-  const settled = run.catch(() => {}).then(() => {
-    if (queues.get(key) === settled) queues.delete(key);
-  });
-  queues.set(key, settled);
-  return run;
+const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
+
+// A balance check and the save that follows must not overlap for one farmer. The lock is in the
+// database because on Vercel two requests can be handled by two separate copies of this server.
+async function oneAtATime(key, work) {
+  const owner = crypto.randomUUID();
+  for (let tries = 0; ; tries += 1) {
+    try {
+      await Lock.updateOne({ _id: key, until: { $lt: new Date() } }, { $set: { owner, until: new Date(Date.now() + 15_000) } }, { upsert: true });
+      break;
+    } catch (error) {
+      if (error.code !== 11000) throw error; // 11000: someone else holds it
+      if (tries >= 60) throw new UserError(409, 'Another entry for this farmer is being saved. Try again.');
+      await sleep(50 + Math.random() * 50);
+    }
+  }
+  try {
+    return await work();
+  } finally {
+    await Lock.deleteOne({ _id: key, owner });
+  }
 }
+
+const LOGIN_TRIES = 10;
+const LOGIN_WAIT = 15 * 60_000;
 
 export function createApp({ password, jwtSecret, shop }) {
   const app = express();
@@ -133,8 +147,15 @@ export function createApp({ password, jwtSecret, shop }) {
   // Balances must always be fresh, and customer details should not stay in a shared browser's cache.
   api.use((req, res, next) => { res.set('Cache-Control', 'no-store'); next(); });
 
-  api.post('/login', rateLimit({ windowMs: 15 * 60_000, limit: 10, skipSuccessfulRequests: true, message: { message: 'Too many wrong passwords. Wait 15 minutes and try again.' } }), (req, res) => {
-    if (!crypto.timingSafeEqual(sha(req.body?.password ?? ''), sha(password))) throw new UserError(401, 'Wrong password.');
+  api.post('/login', async (req, res) => {
+    const failures = await LoginFailure.findOne({ _id: req.ip, until: { $gt: new Date() } }).lean();
+    if (failures?.count >= LOGIN_TRIES) throw new UserError(429, 'Too many wrong passwords. Wait 15 minutes and try again.');
+    if (!crypto.timingSafeEqual(sha(req.body?.password ?? ''), sha(password))) {
+      await LoginFailure.deleteOne({ _id: req.ip, until: { $lte: new Date() } });
+      await LoginFailure.updateOne({ _id: req.ip }, { $inc: { count: 1 }, $set: { until: new Date(Date.now() + LOGIN_WAIT) } }, { upsert: true });
+      throw new UserError(401, 'Wrong password.');
+    }
+    await LoginFailure.deleteOne({ _id: req.ip });
     res.json({ token: jwt.sign({ shop: true }, jwtSecret, { expiresIn: '30d' }) });
   });
 

@@ -73,6 +73,11 @@ export const Bill = model('Bill', billSchema);
 export const Payment = model('Payment', paymentSchema);
 export const Interest = model('Interest', interestSchema);
 
+// Both are deleted by the database once "until" has passed.
+const untilDate = { type: Date, required: true, expires: 0 };
+export const Lock = model('Lock', new Schema({ _id: String, owner: String, until: untilDate }));
+export const LoginFailure = model('LoginFailure', new Schema({ _id: String, count: { type: Number, default: 0 }, until: untilDate }));
+
 const Counter = model('Counter', new Schema({ _id: String, value: Number }));
 
 export async function nextBillNumber() {

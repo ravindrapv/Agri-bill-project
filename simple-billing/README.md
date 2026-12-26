@@ -1,7 +1,7 @@
 # Simple farmer billing
 
 A small app for one shop: add farmers, make bills, track credit, and share the bill on WhatsApp.
-It is separate from the old AgriBill app in this repository: it has its own code, database and settings, and this folder can be moved to its own repository as it is.
+It is separate from the old AgriBill app: it has its own code, database and settings.
 
 ## What it does
 
@@ -22,14 +22,22 @@ A WhatsApp link can carry text only, so the bill goes as a message. For a PDF, u
 You need Node 22.12 or newer and MongoDB (local or Atlas).
 
 ```bash
-cd simple-billing
 npm install
 cp .env.example .env    # then fill in the values
 npm run build
 npm start               # http://localhost:5010
 ```
 
-One server runs both the screens and the API, so it can be hosted as a single Node service: build with `npm install && npm run build`, start with `npm start`, and set the values from `.env.example`. Use an https address when it is online.
+## Put it online with Vercel
+
+1. In Vercel, choose **Add New > Project** and import this repository. `vercel.json` already holds the build settings.
+2. Add the settings `SHOP_PASSWORD` and `JWT_SECRET` (see `.env.example`), and `SHOP_NAME`, `SHOP_PHONE`, `SHOP_ADDRESS` for the bills.
+3. In the project's **Storage** tab, add **MongoDB Atlas**. It sets `MONGODB_URI` for you.
+4. Redeploy, so the new settings are used.
+
+It can also run on any Node host as one server: build with `npm install && npm run build`, start with `npm start`.
+
+## Change the code
 
 While changing the code, run `npm run dev:server` and `npm run dev:web` in two terminals and open http://localhost:5180.
 
