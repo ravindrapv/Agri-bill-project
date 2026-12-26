@@ -89,6 +89,7 @@ export function FarmerDialog({ farmer, name = '', onSaved, onClose }) {
       <Field label="Name" name="name" defaultValue={farmer?.name ?? (startsWithNumber ? '' : name)} autoFocus />
       <Field label="Mobile number" name="mobile" type="tel" inputMode="tel" defaultValue={farmer?.mobile ?? (startsWithNumber ? name : '')} hint="10 digits. The bill goes to this number on WhatsApp." />
       <Field label="Address or village" name="address" defaultValue={farmer?.address} />
+      <Field label="Acres" name="acres" type="number" inputMode="decimal" min="0" step="0.01" defaultValue={farmer?.acres ?? ''} hint="You can leave this empty." />
     </FormDialog>
   );
 }
@@ -103,7 +104,7 @@ export function ProductDialog({ product, name = '', onSaved, onClose }) {
     >
       <Field label="Product name" name="name" defaultValue={product?.name ?? name} autoFocus />
       <Field label="Price for one (₹)" name="price" type="number" inputMode="decimal" min="0" step="0.01" defaultValue={product?.price} />
-      <Field label="Sold by" name="unit" defaultValue={product?.unit} placeholder="bag, kg, bottle" hint="You can leave this empty." />
+      <Field label="Sold by" name="unit" defaultValue={product?.unit} placeholder="bag, pack, litre, kg" hint="You can leave this empty." />
     </FormDialog>
   );
 }

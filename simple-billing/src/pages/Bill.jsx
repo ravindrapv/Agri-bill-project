@@ -1,11 +1,15 @@
-import { Link, useParams } from 'react-router-dom';
+import { useState } from 'react';
+import { Link, useNavigate, useParams } from 'react-router-dom';
+import { api } from '../api.js';
 import { useShop } from '../shop.js';
-import { billMessage, formatDate, quantityLabel, rupees, whatsappLink } from '../../shared/format.js';
-import { Loading, WhatsAppIcon, useLoad } from '../ui.jsx';
+import { billMessage, formatDate, quantityLabel, rupees, today, whatsappLink } from '../../shared/format.js';
+import { FormDialog, Loading, WhatsAppIcon, useLoad } from '../ui.jsx';
 
 export default function Bill() {
   const { id } = useParams();
   const shop = useShop();
+  const navigate = useNavigate();
+  const [removing, setRemoving] = useState(false);
   const { data: bill, error, reload } = useLoad(`/bills/${id}`);
   if (!bill) return <Loading error={error} onRetry={reload} />;
 
@@ -19,7 +23,7 @@ export default function Bill() {
         </header>
         <div className="memo-meta">
           <div><b>{bill.farmer.name}</b><br />{bill.farmer.address}<br />{bill.farmer.mobile}</div>
-          <div>Bill No. <b className="bill-no">{bill.number}</b><br />{formatDate(bill.createdAt)}</div>
+          <div>Bill No. <b>{bill.number}</b><br />{formatDate(bill.date)}{bill.paperNo && <><br />Paper bill {bill.paperNo}</>}</div>
         </div>
         <table>
           <thead><tr><th>Product</th><th>Qty</th><th>Rate</th><th>Amount</th></tr></thead>
@@ -31,8 +35,7 @@ export default function Bill() {
           <tfoot>
             <tr className="grand"><th colSpan="3">Bill total</th><td>{rupees(bill.total)}</td></tr>
             <tr><th colSpan="3">Paid now</th><td>{rupees(bill.paidNow)}</td></tr>
-            {bill.previousDue > 0 && <tr><th colSpan="3">Earlier balance</th><td>{rupees(bill.previousDue)}</td></tr>}
-            <tr className="balance"><th colSpan="3">Total balance due</th><td>{rupees(bill.dueAfter)}</td></tr>
+            <tr className="balance"><th colSpan="3">Total balance due on {formatDate(today())}</th><td>{rupees(bill.dueNow)}</td></tr>
           </tfoot>
         </table>
       </article>
@@ -43,8 +46,15 @@ export default function Bill() {
         </a>
         <button type="button" className="btn" onClick={() => window.print()}>Print or save PDF</button>
         <Link className="btn" to={`/farmers/${bill.farmerId}`}>See history</Link>
-        <Link className="btn wide" to="/">Make another bill</Link>
+        <Link className="btn wide" to="/bill">Make another bill</Link>
+        <button type="button" className="link wide" onClick={() => setRemoving(true)}>Remove this bill</button>
       </div>
+
+      {removing && (
+        <FormDialog title={`Remove Bill No. ${bill.number}?`} saveLabel="Remove bill" onClose={() => setRemoving(false)} onSave={async () => { await api.remove(`/bills/${bill._id}`); navigate(`/farmers/${bill.farmerId}`, { replace: true }); }}>
+          <p>Use this when the bill was entered wrongly. It is taken off {bill.farmer.name}’s balance and history, and cannot be undone.</p>
+        </FormDialog>
+      )}
     </>
   );
 }

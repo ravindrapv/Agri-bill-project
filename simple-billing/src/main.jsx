@@ -8,6 +8,7 @@ import { ShopContext } from './shop.js';
 import { Field, Loading, useLoad } from './ui.jsx';
 import NewBill, { emptyDraft } from './pages/NewBill.jsx';
 import Bill from './pages/Bill.jsx';
+import Dashboard from './pages/Dashboard.jsx';
 import Farmers from './pages/Farmers.jsx';
 import FarmerProfile from './pages/FarmerProfile.jsx';
 import Products from './pages/Products.jsx';
@@ -52,13 +53,15 @@ function App() {
         </div>
       </header>
       <nav className="tabs" aria-label="Main">
-        <NavLink to="/" end>New bill</NavLink>
+        <NavLink to="/" end>Dashboard</NavLink>
+        <NavLink to="/bill">New bill</NavLink>
         <NavLink to="/farmers">Farmers</NavLink>
         <NavLink to="/products">Products</NavLink>
       </nav>
       <main>
         <Routes>
-          <Route path="/" element={<NewBill draft={draft} setDraft={setDraft} />} />
+          <Route path="/" element={<Dashboard />} />
+          <Route path="/bill" element={<NewBill draft={draft} setDraft={setDraft} />} />
           <Route path="/bills/:id" element={<Bill />} />
           <Route path="/farmers" element={<Farmers />} />
           <Route path="/farmers/:id" element={<FarmerProfile setDraft={setDraft} />} />

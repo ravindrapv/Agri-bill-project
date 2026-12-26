@@ -6,7 +6,7 @@ import { rateLimit } from 'express-rate-limit';
 import jwt from 'jsonwebtoken';
 import mongoose from 'mongoose';
 import { Bill, Farmer, Payment, Product, nextBillNumber } from './models.js';
-import { billTotal, lineTotal, normaliseMobile, roundMoney, rupees } from '../shared/format.js';
+import { billTotal, lineTotal, normaliseMobile, productTotals, roundMoney, rupees, today } from '../shared/format.js';
 
 const DIST = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'dist');
 
@@ -24,6 +24,14 @@ function amount(value, label) {
   const n = typeof value === 'number' || (typeof value === 'string' && value.trim()) ? Number(value) : NaN;
   if (!Number.isFinite(n) || n < 0) throw new UserError(400, `Enter a valid ${label}.`);
   return roundMoney(n);
+}
+
+function dayFrom(value) {
+  const day = text(value);
+  const valid = /^\d{4}-\d{2}-\d{2}$/.test(day) && !Number.isNaN(Date.parse(day)) && new Date(day).toISOString().startsWith(day);
+  if (!valid) throw new UserError(400, 'Enter a valid date.');
+  if (day > today()) throw new UserError(400, 'The date cannot be after today.');
+  return day;
 }
 
 function requestIdFrom(body) {
@@ -45,7 +53,8 @@ function farmerFields(body) {
   if (!name) throw new UserError(400, 'Enter the farmer’s name.');
   if (!mobile) throw new UserError(400, 'Enter a 10-digit mobile number.');
   if (!address) throw new UserError(400, 'Enter the address or village.');
-  return { name, address, mobile };
+  const acres = text(String(body.acres ?? '')) ? amount(body.acres, 'number of acres') : null;
+  return { name, address, mobile, acres };
 }
 
 function productFields(body) {
@@ -69,7 +78,9 @@ async function duesByFarmer(farmerId) {
 }
 
 const dueOf = (dues, id) => roundMoney(dues.get(String(id)) ?? 0);
-const farmerView = (f, due) => ({ _id: f._id, name: f.name, mobile: f.mobile, address: f.address, due });
+const farmerView = (f, due) => ({ _id: f._id, name: f.name, mobile: f.mobile, address: f.address, acres: f.acres ?? null, due });
+
+const byDay = (a, b) => a.date.localeCompare(b.date) || a.createdAt - b.createdAt;
 
 // Balance checks and the save that follows must not overlap for one farmer.
 const queues = new Map();
@@ -126,9 +137,9 @@ export function createApp({ password, jwtSecret, shop }) {
     const [bills, payments] = await Promise.all([Bill.find({ farmerId: farmer._id }).lean(), Payment.find({ farmerId: farmer._id }).lean()]);
     let balance = 0;
     const history = [
-      ...bills.map((b) => ({ type: 'bill', _id: b._id, date: b.createdAt, number: b.number, items: b.items, total: b.total, paid: b.paidNow })),
-      ...payments.map((p) => ({ type: 'payment', _id: p._id, date: p.createdAt, total: 0, paid: p.amount })),
-    ].sort((a, b) => a.date - b.date);
+      ...bills.map((b) => ({ type: 'bill', _id: b._id, date: b.date, createdAt: b.createdAt, number: b.number, paperNo: b.paperNo, items: b.items, total: b.total, paid: b.paidNow })),
+      ...payments.map((p) => ({ type: 'payment', _id: p._id, date: p.date, createdAt: p.createdAt, total: 0, paid: p.amount })),
+    ].sort(byDay);
     for (const entry of history) entry.balance = balance = roundMoney(balance + entry.total - entry.paid);
     res.json({ farmer: farmerView(farmer, balance), history: history.reverse() });
   });
@@ -138,13 +149,19 @@ export function createApp({ password, jwtSecret, shop }) {
     const requestId = requestIdFrom(req.body);
     const paid = amount(req.body.amount, 'amount');
     if (paid <= 0) throw new UserError(400, 'Amount must be more than ₹0.');
+    const date = dayFrom(req.body.date);
     await oneAtATime(String(farmer._id), async () => {
       if (await Payment.exists({ requestId })) return;
       const due = dueOf(await duesByFarmer(farmer._id), farmer._id);
       if (paid > due) throw new UserError(400, `Only ${rupees(due)} is due. Enter that amount or less.`);
-      await Payment.create({ requestId, farmerId: farmer._id, amount: paid });
+      await Payment.create({ requestId, farmerId: farmer._id, date, amount: paid });
     });
     res.status(201).json({ ok: true });
+  });
+
+  api.delete('/payments/:id', async (req, res) => {
+    await (await findOr404(Payment, req.params.id, 'Payment')).deleteOne();
+    res.json({ ok: true });
   });
 
   api.get('/products', async (req, res) => {
@@ -178,37 +195,89 @@ export function createApp({ password, jwtSecret, shop }) {
       const product = await findOr404(Product, line?.productId, 'Product');
       const quantity = amount(line.quantity, `quantity for ${product.name}`);
       if (quantity <= 0) throw new UserError(400, `Enter the quantity for ${product.name}.`);
-      items.push({ productId: product._id, name: product.name, unit: product.unit, price: product.price, quantity, total: lineTotal(product.price, quantity) });
+      // The rate on the paper bill can differ from today's price, so each line may carry its own.
+      const price = amount(line.price ?? product.price, `rate for ${product.name}`);
+      if (price <= 0) throw new UserError(400, `Enter the rate for ${product.name}.`);
+      items.push({ productId: product._id, name: product.name, unit: product.unit, price, quantity, total: lineTotal(price, quantity) });
     }
     const total = billTotal(items);
-    // The price may have been edited on another phone after this bill was started.
-    if (req.body.total !== undefined && roundMoney(req.body.total) !== total) {
-      throw new UserError(409, `A price has changed. The total is now ${rupees(total)}. Check the bill and try again.`);
-    }
     const paidNow = amount(req.body.paidNow ?? 0, 'paid amount');
     if (paidNow > total) throw new UserError(400, `Paid amount is more than the bill total of ${rupees(total)}.`);
+
+    const date = dayFrom(req.body.date);
 
     const bill = await oneAtATime(String(farmer._id), async () => {
       const existing = await Bill.findOne({ requestId });
       if (existing) return existing;
-      const previousDue = dueOf(await duesByFarmer(farmer._id), farmer._id);
       return Bill.create({
         requestId,
         number: await nextBillNumber(),
+        date,
+        paperNo: text(req.body.paperNo),
         farmerId: farmer._id,
         farmer: { name: farmer.name, mobile: farmer.mobile, address: farmer.address },
         items,
         total,
         paidNow,
-        previousDue,
-        dueAfter: roundMoney(previousDue + total - paidNow),
       });
     });
     res.status(201).json(bill);
   });
 
   api.get('/bills/:id', async (req, res) => {
-    res.json(await findOr404(Bill, req.params.id, 'Bill'));
+    const bill = await findOr404(Bill, req.params.id, 'Bill');
+    res.json({ ...bill.toObject(), dueNow: dueOf(await duesByFarmer(bill.farmerId), bill.farmerId) });
+  });
+
+  api.delete('/bills/:id', async (req, res) => {
+    const bill = await findOr404(Bill, req.params.id, 'Bill');
+    await oneAtATime(String(bill.farmerId), async () => {
+      const due = dueOf(await duesByFarmer(bill.farmerId), bill.farmerId);
+      if (roundMoney(due - bill.total + bill.paidNow) < 0) {
+        throw new UserError(400, 'Payments were already received against this bill. Remove those payments first.');
+      }
+      await bill.deleteOne();
+    });
+    res.json({ ok: true });
+  });
+
+  // Everything the shop sold and collected between two days. The dues are always as of now.
+  api.get('/dashboard', async (req, res) => {
+    const from = req.query.from ? dayFrom(req.query.from) : '0000-01-01';
+    const to = req.query.to ? dayFrom(req.query.to) : today();
+    const inPeriod = { date: { $gte: from, $lte: to } };
+    const [farmers, dues, bills, payments] = await Promise.all([
+      Farmer.find().lean(), duesByFarmer(), Bill.find(inPeriod).lean(), Payment.find(inPeriod).lean(),
+    ]);
+
+    const people = new Map(farmers.map((f) => [String(f._id), { ...farmerView(f, dueOf(dues, f._id)), bought: 0, paid: 0 }]));
+    const months = new Map();
+    const totals = { sold: 0, collected: 0, bills: bills.length };
+    const entries = [
+      ...bills.map((b) => ({ type: 'bill', _id: b._id, date: b.date, createdAt: b.createdAt, number: b.number, items: b.items, total: b.total, paid: b.paidNow, farmerId: b.farmerId })),
+      ...payments.map((p) => ({ type: 'payment', _id: p._id, date: p.date, createdAt: p.createdAt, total: 0, paid: p.amount, farmerId: p.farmerId })),
+    ].sort(byDay).reverse();
+
+    for (const e of entries) {
+      const month = months.get(e.date.slice(0, 7)) ?? { month: e.date.slice(0, 7), sold: 0, collected: 0 };
+      months.set(month.month, month);
+      const person = people.get(String(e.farmerId));
+      e.farmerName = person.name;
+      totals.sold = roundMoney(totals.sold + e.total);
+      totals.collected = roundMoney(totals.collected + e.paid);
+      month.sold = roundMoney(month.sold + e.total);
+      month.collected = roundMoney(month.collected + e.paid);
+      person.bought = roundMoney(person.bought + e.total);
+      person.paid = roundMoney(person.paid + e.paid);
+    }
+
+    res.json({
+      totals: { ...totals, due: roundMoney([...people.values()].reduce((sum, f) => sum + f.due, 0)) },
+      farmers: [...people.values()].filter((f) => f.due > 0 || f.bought > 0 || f.paid > 0).sort((a, b) => b.due - a.due || b.bought - a.bought),
+      products: productTotals(bills),
+      months: [...months.values()],
+      entries,
+    });
   });
 
   api.use((req, res) => res.status(404).json({ message: 'Not found.' }));

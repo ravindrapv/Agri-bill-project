@@ -5,10 +5,13 @@ It is separate from the old AgriBill app in this repository: it has its own code
 
 ## What it does
 
-- **New bill**: type a farmer's name or mobile, tap the match below, add products, enter quantities (they start at 0). The price is worked out as you type. Enter what was paid now; the rest goes to credit.
+- **Dashboard**: what was sold, collected and is still to collect, by period, with every farmer, product, month and entry in one place.
+- **New bill**: type a farmer's name or mobile, tap the match below, add products, enter quantities (they start at 0). The amount is worked out as you type. Enter what was paid now; the rest goes to credit.
+- **Paper bills typed in later**: set the date and number from the paper bill, and change the rate if it was different that day.
 - **Send on WhatsApp**: opens the farmer's chat with the full bill and total typed in. The shop presses send. No WhatsApp API or token is used.
-- **Farmers**: each profile shows the balance due, everything bought and every payment.
+- **Farmers**: each profile shows the balance due, acres, totals for any period, how much of each product was bought, and every bill and payment.
 - **Products**: names and prices.
+- **Mistakes**: a wrong bill or payment can be removed, and the balance corrects itself.
 
 A WhatsApp link can carry text only, so the bill goes as a message. For a PDF, use "Print or save PDF" on the bill and attach the file.
 
