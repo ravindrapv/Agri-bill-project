@@ -1,0 +1,30 @@
+{
+  "name": "agribill-simple",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Simple farmer billing: add farmers, make bills, track credit, share on WhatsApp",
+  "type": "module",
+  "engines": {
+    "node": ">=22.12"
+  },
+  "scripts": {
+    "dev:server": "node --watch server/index.js",
+    "dev:web": "vite",
+    "build": "vite build",
+    "start": "node server/index.js",
+    "test": "node --test --test-force-exit"
+  },
+  "dependencies": {
+    "@fontsource-variable/anek-kannada": "^6.0.0",
+    "@vitejs/plugin-react": "^6.4.0",
+    "compression": "^1.8.2",
+    "dotenv": "^18.0.10",
+    "express": "^5.3.0",
+    "jsonwebtoken": "^9.0.3",
+    "mongoose": "^9.13.6",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "react-router-dom": "^7.18.8",
+    "vite": "^8.4.6"
+  }
+}
