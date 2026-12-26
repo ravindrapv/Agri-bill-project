@@ -23,7 +23,14 @@ export function useLoad(path) {
 }
 
 export function Loading({ error, onRetry }) {
-  if (!error) return <p className="note" role="status">Loading…</p>;
+  if (!error) {
+    return (
+      <div className="loading" role="status" aria-label="Loading">
+        <span className="bone title" /><span className="bone block" />
+        {[1, 2, 3, 4].map((n) => <span key={n} className="bone row" />)}
+      </div>
+    );
+  }
   return (
     <div className="note" role="alert">
       <p>{error}</p>

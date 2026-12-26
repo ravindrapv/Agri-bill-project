@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import compression from 'compression';
 import express from 'express';
 import { rateLimit } from 'express-rate-limit';
 import jwt from 'jsonwebtoken';
@@ -125,9 +126,12 @@ function oneAtATime(key, work) {
 export function createApp({ password, jwtSecret, shop }) {
   const app = express();
   app.set('trust proxy', 1);
+  app.use(compression());
   app.use(express.json());
 
   const api = express.Router();
+  // Balances must always be fresh, and customer details should not stay in a shared browser's cache.
+  api.use((req, res, next) => { res.set('Cache-Control', 'no-store'); next(); });
 
   api.post('/login', rateLimit({ windowMs: 15 * 60_000, limit: 10, skipSuccessfulRequests: true, message: { message: 'Too many wrong passwords. Wait 15 minutes and try again.' } }), (req, res) => {
     if (!crypto.timingSafeEqual(sha(req.body?.password ?? ''), sha(password))) throw new UserError(401, 'Wrong password.');
@@ -384,8 +388,12 @@ export function createApp({ password, jwtSecret, shop }) {
   api.use((req, res) => res.status(404).json({ message: 'Not found.' }));
 
   app.use('/api', api);
-  app.use(express.static(DIST));
-  app.get('/{*page}', (req, res) => res.sendFile(path.join(DIST, 'index.html')));
+  // Built files have a new name whenever they change, so browsers can keep them for a year.
+  // index.html names the current ones, so it is checked on every visit.
+  app.use('/assets', express.static(path.join(DIST, 'assets'), { immutable: true, maxAge: '1y', fallthrough: false }));
+  const page = { headers: { 'Cache-Control': 'no-cache' } };
+  app.use(express.static(DIST, { index: false, cacheControl: false }));
+  app.get('/{*page}', (req, res) => res.sendFile(path.join(DIST, 'index.html'), { ...page, cacheControl: false }));
 
   app.use((err, req, res, next) => {
     if (res.headersSent) return next(err);

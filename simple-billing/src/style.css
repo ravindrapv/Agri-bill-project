@@ -64,6 +64,14 @@ label { font-weight: 600; }
 .error { color: var(--error); font-weight: 600; }
 .note { padding: 20px 16px; color: var(--soft); }
 
+.loading { display: grid; gap: 12px; width: min(1072px, 100%); margin: 0 auto; }
+#root > .loading { padding: 28px 16px; }
+.bone { height: 58px; background: #d5e1d1; border-radius: 4px; animation: breathe 1.4s ease-in-out infinite alternate; }
+.bone.title { width: 200px; height: 30px; }
+.bone.block { height: 100px; }
+@keyframes breathe { to { opacity: .45; } }
+@media (prefers-reduced-motion: reduce) { .bone { animation: none; } }
+
 .finder { position: relative; }
 .finder ul { position: absolute; top: calc(100% + 2px); left: 0; right: 0; z-index: 1; max-height: 340px; overflow-y: auto; background: var(--paper); border: 1.5px solid var(--ink); border-radius: 4px; box-shadow: 0 10px 24px rgb(24 48 31 / .22); }
 .finder li { padding: 10px 12px; min-height: 50px; border-bottom: 1px solid var(--rule); cursor: pointer; }

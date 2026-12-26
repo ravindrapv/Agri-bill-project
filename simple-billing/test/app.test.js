@@ -238,3 +238,10 @@ test('the full list of entries comes in pages without gaps or repeats', async ()
   assert.equal(new Set([...first.entries, ...second.entries].map((e) => e._id)).size, 30);
   assert.equal(first.entries[0].farmerName, farmer.name);
 });
+
+test('customer data is compressed and never kept by the browser', async () => {
+  for (let n = 0; n < 15; n += 1) await newFarmer();
+  const res = await fetch(`${url}/farmers`, { headers: { Authorization: `Bearer ${token}`, 'Accept-Encoding': 'gzip' } });
+  assert.equal(res.headers.get('content-encoding'), 'gzip');
+  assert.equal(res.headers.get('cache-control'), 'no-store');
+});
